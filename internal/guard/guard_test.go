@@ -18,6 +18,7 @@ func TestCheck(t *testing.T) {
 		allowed bool
 		reason  string // trecho esperado no motivo, quando bloqueada
 	}{
+		{"nomes acentuados", "SELECT ação AS descrição FROM produção", true, ""},
 		{"select simples", "SELECT * FROM clientes", true, ""},
 		{"select com ponto e vírgula final", "SELECT 1;", true, ""},
 		{"with cte", "WITH t AS (SELECT 1 AS n) SELECT n FROM t", true, ""},
@@ -36,6 +37,9 @@ func TestCheck(t *testing.T) {
 		{"coluna lock, copy, exec", "SELECT lock, copy, exec FROM portas", true, ""},
 		{"coluna reset e notify", "SELECT reset, notify FROM canais", true, ""},
 		{"alias com AS", "SELECT nome AS call FROM clientes", true, ""},
+		{"alias into com AS", "SELECT nome AS into FROM clientes", true, ""},
+		{"coluna qualificada into", "SELECT t.into FROM t", true, ""},
+		{"função com nome parecido com ts_stat", "SELECT ts_rank(a, b) FROM t", true, ""},
 		{"ordenar por coluna lock", "SELECT id FROM portas ORDER BY lock", true, ""},
 		{"filtrar por coluna set", "SELECT id FROM t WHERE set = 1 AND begin = 2", true, ""},
 		{"coluna que começa como função proibida", "SELECT lo_total, pg_log_nivel FROM t", true, ""},
@@ -76,7 +80,27 @@ func TestCheck(t *testing.T) {
 		{"INTO depois da lista", "SELECT id INTO copia FROM clientes", false, "INTO"},
 		{"texto entre $$ não é aceito", "SELECT $$;$$; DROP TABLE t", false, "não é suportado"},
 		{"texto com tag $x$ não é aceito", "SELECT $x$a$x$", false, "não é suportado"},
+		{"SQL dentro de texto, query_to_xml", "SELECT query_to_xml('select pg_sleep(1)', true, false, '')", false, "query_to_xml"},
+		{"SQL dentro de texto, ts_stat", "SELECT * FROM ts_stat('select pg_sleep(1)')", false, "ts_stat"},
+		{"SQL dentro de texto, ts_rewrite", "SELECT ts_rewrite('a'::tsquery, 'select pg_sleep(1)')", false, "ts_rewrite"},
+		{"função com form feed antes do parêntese", "SELECT pg_sleep\f(1)", false, "pg_sleep"},
+		{"função com tab vertical antes do parêntese", "SELECT pg_sleep\v(1)", false, "pg_sleep"},
+		{"select into sem lista de colunas", "SELECT INTO copia FROM clientes", false, "INTO"},
+		{"select distinct into", "SELECT DISTINCT INTO copia FROM clientes", false, "INTO"},
+		{"into depois de rótulo que é palavra-chave", "SELECT id AS by INTO copia FROM clientes", false, "INTO"},
+		{"into depois de rótulo sem AS", "SELECT id by INTO copia FROM clientes", false, "INTO"},
+		{"into depois de rótulo chamado as", "SELECT id AS as INTO copia FROM clientes", false, "INTO"},
+		{"into depois de coluna chamada as", "SELECT c.as INTO copia FROM c", false, "INTO"},
+		{"into depois de número com ponto", "SELECT 1. INTO copia FROM clientes", false, "INTO"},
 		{"string E esconderia a segunda instrução", `SELECT E'\'' ; DELETE FROM t ; -- '`, false, "não é suportado"},
+		{"marca de $ com acento", "SELECT $é$'$é$, pg_sleep(1), $é$'$é$", false, "não é suportado"},
+		{"$ depois de número", "SELECT 1$é$'$é$", false, "não é suportado"},
+		{"into depois de rótulo acentuado", "SELECT 1 éas INTO copia FROM clientes", false, "INTO"},
+		{"crosstab executa o texto", "SELECT * FROM crosstab('select 1') AS t(a text)", false, "crosstab"},
+		{"connectby executa o texto", "SELECT * FROM connectby('t', 'a', 'b', '1', 0) AS t(a text)", false, "connectby"},
+		{"xpath_table executa o texto", "SELECT * FROM xpath_table('a', 'b', 'c', 'd', 'e') AS t(a text)", false, "xpath_table"},
+		{"metadados de arquivo", "SELECT pg_stat_file('PG_VERSION')", false, "pg_stat_file"},
+		{"caminho do log", "SELECT pg_current_logfile()", false, "pg_current_logfile"},
 		{"vazia", "   ", false, "vazia"},
 		{"só comentário", "-- nada", false, "vazia"},
 		{"aspa aberta", "SELECT 'abc", false, "não terminado"},
@@ -139,6 +163,40 @@ func TestColchetesNoPostgres(t *testing.T) {
 	}
 }
 
+// U&"..." só existe no PostgreSQL. No SQLite, u&"x" é a coluna u, o operador & e outra coluna.
+func TestIdentificadorUnicode(t *testing.T) {
+	for _, q := range []string{
+		`SELECT U&"pg\005fsleep"(1)`,
+		`SELECT u&"pg\005fsleep"(1)`,
+		`SELECT U&"pg!005fsleep" UESCAPE '!' (1)`,
+	} {
+		if v := Check(q, Postgres); v.Allowed || !strings.Contains(v.Reason, "U&") {
+			t.Errorf("PostgreSQL deveria recusar %q: %+v", q, v)
+		}
+	}
+	for _, q := range []string{`SELECT u & "mask" FROM f`, `SELECT menu&"mask" FROM f`} {
+		if v := Check(q, Postgres); !v.Allowed {
+			t.Errorf("PostgreSQL deveria aceitar %q: %s", q, v.Reason)
+		}
+	}
+	for _, q := range []string{`SELECT u&"mask" FROM f`, "SELECT u&`mask` FROM f"} {
+		if v := Check(q, SQLite); !v.Allowed {
+			t.Errorf("SQLite deveria aceitar %q: %s", q, v.Reason)
+		}
+	}
+}
+
+// No PostgreSQL a crase é operador; no SQLite ela delimita um nome.
+func TestCrase(t *testing.T) {
+	q := "SELECT `nome` FROM clientes"
+	if v := Check(q, Postgres); v.Allowed || !strings.Contains(v.Reason, "crase") {
+		t.Errorf("PostgreSQL deveria recusar %q: %+v", q, v)
+	}
+	if v := Check(q, SQLite); !v.Allowed {
+		t.Errorf("SQLite deveria aceitar %q: %s", q, v.Reason)
+	}
+}
+
 func TestDialetoDesconhecido(t *testing.T) {
 	if v := Check("SELECT 1", 0); v.Allowed {
 		t.Error("sem dialeto o guard deve recusar")
@@ -170,7 +228,7 @@ func FuzzCheck(f *testing.F) {
 		"SELECT 1 -- c", "/* c */ SELECT 1", "DROP TABLE x", `SELECT "a" FROM t`,
 		"SELECT 'it''s'", "SELECT 1; SELECT 2", "SELECT /* a /* b */ c */ 1",
 		"SELECT [a'] FROM t", "SELECT arr['k'] FROM t", `SELECT "pg_sleep"(1)`,
-		"SELECT call FROM t", "EXPLAIN SELECT 1", "WITH x AS (SELECT 1) DELETE FROM t",
+		"SELECT call FROM t", "EXPLAIN SELECT 1", "SELECT ação FROM t", "SELECT $é$'$é$", "WITH x AS (SELECT 1) DELETE FROM t",
 	} {
 		f.Add(seed)
 	}
