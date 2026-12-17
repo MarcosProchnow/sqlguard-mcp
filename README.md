@@ -1,5 +1,7 @@
 # sqlguard-mcp
 
+[English](README.en.md)
+
 Servidor [MCP](https://modelcontextprotocol.io) em Go que deixa o Claude consultar um banco SQL **sem poder alterar nada**.
 
 Você aponta o servidor para um banco (SQLite ou PostgreSQL) e o Claude passa a listar tabelas, ver colunas e rodar `SELECT`. Qualquer outra coisa é recusada, com o motivo, e cada chamada fica registrada num log de auditoria.
