@@ -195,7 +195,7 @@ func TestPGLeituraDoSQL(t *testing.T) {
 
 	for q, esperado := range map[string]string{
 		`SELECT U&"\0075pper"('a')`: "A",
-		`SELECT $é$x$é$`:           "x",
+		`SELECT $é$x$é$`:            "x",
 	} {
 		res, err := st.Query(ctx, q, 1)
 		if err != nil || res.Rows[0][0] != esperado {
