@@ -97,7 +97,7 @@ Verificado em um Codespace (saídas gravadas em [`docs/test-output.txt`](docs/te
 
 | O quê | Resultado |
 |---|---|
-| Guard de SQL: 77 casos, rodados nos dois dialetos, com os truques clássicos (comando atrás de comentário, escrita dentro de CTE ou depois dela, `SELECT ... INTO`, `FOR UPDATE`, função entre aspas, `E'...'`, `$$`, `[colchetes]` do SQLite, várias instruções) e os nomes de coluna que não podem ser bloqueados (`call`, `begin`, `lock`) | passam |
+| Guard de SQL: 86 casos, rodados nos dois dialetos, com os truques clássicos (comando atrás de comentário, escrita dentro de CTE ou depois dela, `SELECT ... INTO`, `FOR UPDATE`, função entre aspas, `E'...'`, `$$`, `[colchetes]` do SQLite, várias instruções) e os nomes de coluna que não podem ser bloqueados (`call`, `begin`, `lock`) | passam |
 | Servidor MCP ponta a ponta: initialize, negociação de versão, `id` nulo, listagem, consultas permitidas e bloqueadas, auditoria, resposta que o JSON não representa, encerramento por Ctrl+C | passam |
 | SQLite: limites de linhas e de bytes, tempo máximo, `Inf`/`NaN`, bytes que não são UTF-8, caminhos com `#`, `?`, `%` e acento, e o banco recusa escrita mesmo sem o guard | passam |
 | **PostgreSQL de verdade (15 no Codespace, 16 no CI):** tabelas, colunas, limites, `statement_timeout`, transação `READ ONLY` recusando escrita, e o aviso de privilégios (superusuário e usuário só com `SELECT`) | passam |
@@ -105,7 +105,7 @@ Verificado em um Codespace (saídas gravadas em [`docs/test-output.txt`](docs/te
 | **Fuzzing diferencial:** ~34 mil entradas em 30 s; toda consulta que o guard aceita roda num SQLite **gravável** (sem a segunda barreira) e o banco não pode mudar | sem falhas |
 | Demo ponta a ponta com o binário real, conferindo o resultado de cada passo | passa |
 
-Total: 180 verificações, nenhuma pulada, nenhuma falha. O [CI](.github/workflows/ci.yml) repete tudo a cada push, com um PostgreSQL como serviço.
+Total no CI: 236 verificações, nenhuma pulada, nenhuma falha (as saídas gravadas em `docs/` são da rodada anterior no Codespace, com 180). O [CI](.github/workflows/ci.yml) repete tudo a cada push, com um PostgreSQL como serviço.
 
 O fuzzing diferencial existe por causa de um achado: o fuzzing do guard sozinho só confere a coerência do próprio guard e não pegou o problema dos colchetes (veja abaixo). Comparar com o que o banco de verdade faz é o que fecha essa lacuna.
 
