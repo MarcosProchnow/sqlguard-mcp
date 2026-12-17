@@ -19,7 +19,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 )
 
@@ -75,11 +76,16 @@ func Open(dsn string, timeout time.Duration) (*Store, error) {
 		}
 		return newStore(db, SQLite, timeout), nil
 	case strings.HasPrefix(dsn, "postgres://"), strings.HasPrefix(dsn, "postgresql://"):
-		db, err := sql.Open("pgx", dsn)
+		cfg, err := pgx.ParseConfig(dsn)
 		if err != nil {
 			return nil, err
 		}
-		return newStore(db, Postgres, timeout), nil
+		// O protocolo simples aceita várias instruções por chamada, e um COMMIT escondido
+		// sairia da transação READ ONLY. O DSN não pode escolher esse modo.
+		if cfg.DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol {
+			cfg.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
+		}
+		return newStore(stdlib.OpenDB(*cfg), Postgres, timeout), nil
 	}
 	return nil, errors.New(`DSN inválido: use "sqlite:caminho.db" ou "postgres://usuario:senha@host/banco"`)
 }
@@ -100,16 +106,27 @@ func sqliteURI(absPath, query string) string {
 	return (&url.URL{Scheme: "file", Path: p, RawQuery: query}).String()
 }
 
-// SeedSQLite cria (ou recria) um banco SQLite a partir de um script. Só serve para
-// montar a base de demonstração; o servidor nunca escreve no banco.
-func SeedSQLite(path, script string) error {
-	path, err := filepath.Abs(path)
+// SeedSQLite cria um banco SQLite a partir de um script e recusa um arquivo que já existe,
+// para um caminho errado não apagar um banco de verdade. Só serve para montar a base de
+// demonstração; o servidor nunca escreve no banco.
+func SeedSQLite(path, script string) (err error) {
+	path, err = filepath.Abs(path)
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	// O_EXCL: a criação falha se o arquivo existir. Um arquivo vazio é um banco SQLite válido.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if os.IsExist(err) {
+		return fmt.Errorf("%s já existe: apague o arquivo ou use outro caminho", path)
+	} else if err != nil {
 		return err
 	}
+	f.Close()
+	defer func() {
+		if err != nil {
+			os.Remove(path) // o arquivo é nosso e ficou pela metade
+		}
+	}()
 	db, err := sql.Open("sqlite", sqliteURI(path, ""))
 	if err != nil {
 		return err

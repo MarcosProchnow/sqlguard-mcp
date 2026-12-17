@@ -7,7 +7,6 @@ package guard
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 )
 
@@ -49,6 +48,13 @@ var deniedPrefixes = []string{
 	"pg_switch", "pg_create", "pg_drop", "pg_promote", "pg_wal_replay", "pg_backup",
 	"pg_replication", "pg_logical", "pg_import", "pg_export", "pg_file", "pg_log",
 	"nextval", "setval",
+	// executam o SQL que vem dentro de um texto, que o guard não analisa. ts_rewrite também tem
+	// uma forma de três argumentos que não executa SQL; pelo nome, as duas são recusadas.
+	"query_to_xml", "ts_stat", "ts_rewrite",
+	// o mesmo, em funções das extensões tablefunc e xml2
+	"crosstab", "connectby", "xpath_table",
+	// metadados e caminhos de arquivos do servidor
+	"pg_stat_file", "pg_current_logfile",
 }
 
 // Primeiras palavras aceitas. VALUES e TABLE só devolvem linhas.
@@ -142,7 +148,7 @@ func violation(toks []token) string {
 		call := k+1 < len(toks) && toks[k+1].is(tPunct, "(")
 		switch t.kind {
 		case tWord:
-			if deniedWords[t.text] && !identifierContext[prev] {
+			if deniedWords[t.text] && (!identifierContext[prev] || t.text == "into" && !intoIsName(toks[:k])) {
 				return fmt.Sprintf("palavra proibida: %s", strings.ToUpper(t.text))
 			}
 			if call && deniedFunction(t.text) {
@@ -156,6 +162,24 @@ func violation(toks []token) string {
 		}
 	}
 	return ""
+}
+
+// intoIsName diz se um INTO que vem depois de before é só um nome. INTO é palavra reservada: só
+// vale como nome depois de um ponto (t.into) ou de AS. Nas outras posições é o comando, mesmo
+// sem lista de colunas (SELECT INTO novo FROM t) ou depois de um rótulo (id AS by INTO novo).
+func intoIsName(before []token) bool {
+	n := len(before)
+	if n < 2 {
+		return false
+	}
+	last, prev := before[n-1], before[n-2]
+	switch {
+	case last.is(tPunct, "."):
+		return prev.kind != tNumber // em "1. INTO novo", o ponto é do número
+	case last.is(tWord, "as"):
+		return !prev.is(tWord, "as") && !prev.is(tPunct, ".") // aqui o próprio AS é um nome
+	}
+	return false
 }
 
 func explainOK(rest []token) bool {
@@ -184,7 +208,7 @@ func trimSemis(toks []token) []token {
 }
 
 func trimStmt(s string) string {
-	return strings.TrimSpace(strings.TrimRight(strings.TrimSpace(s), "; \t\r\n"))
+	return strings.TrimSpace(strings.TrimRight(strings.TrimSpace(s), "; \t\r\n\v\f"))
 }
 
 func toSet(items ...string) map[string]bool {
@@ -248,7 +272,15 @@ func mask(sql string, d Dialect) (toks []token, exec string, err error) {
 			toks = append(toks, token{tString, ""})
 			i = j
 
+		case c == '`' && d == Postgres:
+			// No PostgreSQL a crase é um caractere de operador, não abre identificador.
+			return nil, "", errors.New("crase não é suportada no PostgreSQL")
+
 		case c == '"' || c == '`':
+			// U&"..." aceita escape Unicode no PostgreSQL: o nome comparado não seria o executado.
+			if d == Postgres && c == '"' && i > 1 && sql[i-1] == '&' && (sql[i-2] == 'u' || sql[i-2] == 'U') && (i < 3 || !isWord(sql[i-3])) {
+				return nil, "", errors.New("identificador com prefixo U& (escape Unicode) não é suportado")
+			}
 			j, ok := skipQuoted(sql, i, c)
 			if !ok {
 				return nil, "", errors.New("identificador entre aspas não terminado")
@@ -269,9 +301,10 @@ func mask(sql string, d Dialect) (toks []token, exec string, err error) {
 			toks = append(toks, token{tQuoted, strings.ToLower(sql[i+1 : i+j])})
 			i += j + 1
 
-		case c == '$' && (i == 0 || !isWord(sql[i-1])) && dollarRe.MatchString(sql[i:]):
-			// $$...$$ só existe no PostgreSQL; em outros bancos o conteúdo seria código.
-			return nil, "", errors.New("texto entre $$ não é suportado")
+		case c == '$' && (i+1 >= n || sql[i+1] < '0' || sql[i+1] > '9'):
+			// Só passa o parâmetro numérico ($1). O PostgreSQL abre texto com $$ ou $marca$, e a
+			// marca pode ter letras acentuadas; um '$' dentro de um nome é lido junto com o nome.
+			return nil, "", errors.New("texto entre $$ não é suportado ('$' só como parâmetro numérico)")
 
 		case isWordStart(c):
 			j := i + 1
@@ -279,7 +312,7 @@ func mask(sql string, d Dialect) (toks []token, exec string, err error) {
 				j++
 			}
 			e.WriteString(sql[i:j])
-			toks = append(toks, token{tWord, strings.ToLower(sql[i:j])})
+			toks = append(toks, token{tWord, lowerASCII(sql[i:j])})
 			i = j
 
 		case c >= '0' && c <= '9':
@@ -291,7 +324,7 @@ func mask(sql string, d Dialect) (toks []token, exec string, err error) {
 			toks = append(toks, token{tNumber, sql[i:j]})
 			i = j
 
-		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+		case c == ' ' || c >= '\t' && c <= '\r': // tab, LF, VT, FF e CR; tratar VT como espaço é o lado seguro
 			e.WriteByte(c)
 			i++
 
@@ -304,10 +337,22 @@ func mask(sql string, d Dialect) (toks []token, exec string, err error) {
 	return toks, e.String(), nil
 }
 
-var dollarRe = regexp.MustCompile(`^\$([A-Za-z_][A-Za-z0-9_]*)?\$`)
-
+// isWordStart: bytes fora do ASCII (letras acentuadas em UTF-8) fazem parte do nome, como no
+// PostgreSQL e no SQLite. Sem isso, "éas" pareceria a letra é seguida de AS.
 func isWordStart(b byte) bool {
-	return b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+	return b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= 0x80
+}
+
+// lowerASCII só muda letras ASCII: strings.ToLower transformaria 'İ' em 'i', e um nome
+// passaria a valer como palavra-chave.
+func lowerASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 func isWord(b byte) bool {

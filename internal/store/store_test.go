@@ -269,6 +269,37 @@ func TestCaminhosEspeciais(t *testing.T) {
 	}
 }
 
+// O --seed não pode apagar um banco que já existia, nem deixar um arquivo pela metade.
+func TestSeedNaoApagaBancoExistente(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "real.db")
+	if err := SeedSQLite(path, "CREATE TABLE importante(x); INSERT INTO importante VALUES (1)"); err != nil {
+		t.Fatal(err)
+	}
+	antes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SeedSQLite(path, "CREATE TABLE demo(x)"); err == nil || !strings.Contains(err.Error(), "já existe") {
+		t.Errorf("deveria recusar o arquivo existente, veio: %v", err)
+	}
+	if depois, err := os.ReadFile(path); err != nil || string(depois) != string(antes) {
+		t.Errorf("o banco existente mudou (erro: %v)", err)
+	}
+}
+
+func TestSeedComErroNaoDeixaArquivo(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "novo.db")
+	if err := SeedSQLite(path, "CREATE TABLE a(x); ISTO NAO E SQL"); err == nil {
+		t.Fatal("o script com erro deveria falhar")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("sobrou um arquivo pela metade: %v", err)
+	}
+	if err := SeedSQLite(path, "CREATE TABLE a(x)"); err != nil {
+		t.Errorf("a nova tentativa deveria funcionar: %v", err)
+	}
+}
+
 func TestSQLiteURI(t *testing.T) {
 	for _, tc := range []struct{ in, query, want string }{
 		{"/tmp/a b/x.db", "", "file:///tmp/a%20b/x.db"},

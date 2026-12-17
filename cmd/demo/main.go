@@ -57,6 +57,7 @@ func main() {
 	stdin, _ := cmd.StdinPipe()
 	stdout, _ := cmd.StdoutPipe()
 	os.Remove("tmp/audit.jsonl")
+	os.Remove("tmp/demo.db") // o --seed não sobrescreve; esta base é da própria demo
 	if err := cmd.Start(); err != nil {
 		fmt.Println(err)
 		os.Exit(1)

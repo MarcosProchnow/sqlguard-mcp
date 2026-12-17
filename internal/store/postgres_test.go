@@ -186,3 +186,87 @@ func TestPGAvisaPrivilegios(t *testing.T) {
 		t.Errorf("deveria avisar de 1 tabela com escrita: %v %v", warns, err)
 	}
 }
+
+// Confirma no banco de verdade por que o guard recusa U&, marcas de $ e as funções que
+// executam texto.
+func TestPGLeituraDoSQL(t *testing.T) {
+	st := openPG(t, 5*time.Second)
+	ctx := context.Background()
+
+	for q, esperado := range map[string]string{
+		`SELECT U&"\0075pper"('a')`: "A",
+		`SELECT $é$x$é$`:           "x",
+	} {
+		res, err := st.Query(ctx, q, 1)
+		if err != nil || res.Rows[0][0] != esperado {
+			t.Errorf("%s: esperado %q, veio %v %v", q, esperado, res, err)
+		}
+	}
+	res, err := st.Query(ctx, "SELECT query_to_xml('SELECT upper(''executado'') AS v', true, true, '')::text", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := res.Rows[0][0].(string); !strings.Contains(s, "EXECUTADO") {
+		t.Errorf("query_to_xml deveria executar o texto: %v", res.Rows)
+	}
+	// mesmo sem o guard, o texto executado não escreve
+	if _, err := st.Query(ctx, "SELECT query_to_xml('DELETE FROM itens_pedido', true, true, '')", 1); err == nil {
+		t.Error("o banco deveria recusar escrita dentro de query_to_xml")
+	}
+}
+
+// Um DSN com protocolo simples não pode desfazer a transação READ ONLY.
+func TestPGProtocoloSimplesNoDSN(t *testing.T) {
+	openPG(t, 5*time.Second) // recria a base
+	ctx := context.Background()
+	u, err := url.Parse(pgDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := u.Query()
+	params.Set("default_query_exec_mode", "simple_protocol")
+	u.RawQuery = params.Encode()
+
+	const ataque = "SELECT 1; COMMIT; DELETE FROM itens_pedido"
+	direto, err := sql.Open("pgx", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer direto.Close()
+	contar := func() (n int) {
+		t.Helper()
+		if err := direto.QueryRowContext(ctx, "SELECT count(*) FROM itens_pedido").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	antes := contar()
+
+	st, err := Open(u.String(), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.Query(ctx, ataque, 1); err == nil {
+		t.Error("o store deveria recusar várias instruções")
+	}
+	if n := contar(); n != antes {
+		t.Fatalf("o store deixou escrever: %d linhas, eram %d", n, antes)
+	}
+
+	// controle: sem a proteção do store, o mesmo texto escapa da transação READ ONLY
+	tx, err := direto.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, ataque)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	tx.Rollback()
+	if n := contar(); n != 0 {
+		t.Errorf("o controle deveria ter apagado as linhas, restaram %d", n)
+	}
+}
