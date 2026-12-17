@@ -65,6 +65,14 @@ A saída completa está em [`docs/demo-output.txt`](docs/demo-output.txt) e a do
 
 Precisa de Go 1.23 ou mais novo. Dá para abrir o repositório num Codespace, que já vem pronto.
 
+Para instalar só o servidor, sem clonar o repositório:
+
+```bash
+go install github.com/MarcosProchnow/sqlguard-mcp/cmd/sqlguard-mcp@v0.1.0
+```
+
+O binário vai para `$(go env GOPATH)/bin`. Para a demonstração e os testes, clone o repositório:
+
 ```bash
 go build -o bin/sqlguard-mcp ./cmd/sqlguard-mcp
 go run ./cmd/demo bin/sqlguard-mcp        # demonstração ponta a ponta
